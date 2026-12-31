@@ -531,27 +531,20 @@ fn main() {
 
             let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("dexmgr"));
             let sub_args = &args[2..];
-            let mut sh_cmd = format!(
-                "'{}'",
-                exe.to_string_lossy().replace(''', "'\''")
-            );
+            let sh_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+            let mut sh_cmd = sh_quote(&exe.to_string_lossy());
             for a in sub_args {
-                sh_cmd.push_str(&format!(" '{}'", a.replace(''', "'\''")));
+                sh_cmd.push(' ');
+                sh_cmd.push_str(&sh_quote(a));
             }
             let tmp_file = jobs_dir.join(format!("{job_id}.tmp"));
             let err_file = jobs_dir.join(format!("{job_id}.err"));
+            let tq = sh_quote(&tmp_file.to_string_lossy());
+            let eq = sh_quote(&err_file.to_string_lossy());
+            let rq = sh_quote(&res_file.to_string_lossy());
+            let pq = sh_quote(&pid_file.to_string_lossy());
             let wrapper = format!(
-                "{sh_cmd} > '{}' 2>'{}'; rc=$?; if [ -s '{}' ]; then mv -f '{}' '{}'; else msg=$(cat '{}' 2>/dev/null); printf '{{"outcome":"failed","exitCode":%s,"output":"%s"}}\n' "$rc" "$(printf '%s' "$msg" | tr '\r\n' '  ' | sed 's/"/\\"/g')" > '{}'; rm -f '{}'; fi; rm -f '{}' '{}'",
-                tmp_file.display(),
-                err_file.display(),
-                tmp_file.display(),
-                tmp_file.display(),
-                res_file.display(),
-                err_file.display(),
-                res_file.display(),
-                tmp_file.display(),
-                pid_file.display(),
-                err_file.display()
+                "{sh_cmd} > {tq} 2>{eq}; rc=$?; if [ -s {tq} ]; then mv -f {tq} {rq}; else printf '{{\"outcome\":\"failed\",\"exitCode\":%s,\"output\":\"background job failed\"}}\n' \"$rc\" > {rq}; rm -f {tq}; fi; rm -f {pq} {eq}"
             );
             match Command::new("sh")
                 .arg("-c")
