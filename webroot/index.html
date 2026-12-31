@@ -83,9 +83,7 @@
                     <div class="stat-tile"><div class="stat-num" id="statSkipped">0</div><div class="stat-label">Skipped</div></div>
                     <div class="stat-tile"><div class="stat-num red" id="statFailed">0</div><div class="stat-label">Failed</div></div>
                 </div>
-                <div id="queueControls" style="display:flex;gap:8px">
-                    <button class="btn btn-danger btn-block" id="cancelQueueBtn" disabled>Stop after active workers</button>
-                </div>
+                <button class="btn btn-danger btn-block" id="cancelQueueBtn" disabled>Stop after active workers</button>
             </div>
 
             <div class="section-label">Active Workers</div>
@@ -99,35 +97,36 @@
             </div>
         </section>
 
-        <!-- TOOLS VIEW -->
+        <!-- TOOLS VIEW (clean single grouped card like Settings!) -->
         <section class="view" id="view-tools">
             <div class="section-label">ART Maintenance</div>
-            <div class="card">
-                <div class="tool-card">
-                    <div>
+            <div class="card list-group">
+                <div class="setting-row">
+                    <div class="setting-info">
                         <div class="setting-title">ART Artifact Cleanup</div>
                         <div class="setting-desc">Runs <code>pm art cleanup</code> to remove obsolete dexopt files (Android 14+).</div>
                     </div>
                     <button class="btn btn-secondary btn-sm" id="toolCleanupBtn">Run</button>
                 </div>
-            </div>
-            <div class="card">
-                <div class="tool-card">
-                    <div>
+                <div class="setting-row">
+                    <div class="setting-info">
                         <div class="setting-title">System Background Dexopt</div>
-                        <div class="setting-desc">Triggers Android's built-in <code>bg-dexopt</code> job on demand.</div>
+                        <div class="setting-desc">Triggers Android's built-in <code>bg-dexopt</code> job (takes a few minutes).</div>
                     </div>
                     <button class="btn btn-secondary btn-sm" id="toolBgDexoptBtn">Run</button>
                 </div>
-            </div>
-            <div class="card">
-                <div class="tool-card">
-                    <div>
+                <div class="setting-row">
+                    <div class="setting-info">
                         <div class="setting-title">Outdated Apps Filter</div>
                         <div class="setting-desc" id="outdatedToolDesc">Finds apps updated since their last recorded optimization.</div>
                     </div>
                     <button class="btn btn-primary btn-sm" id="toolShowOutdatedBtn">View</button>
                 </div>
+            </div>
+
+            <div class="card" id="toolOutputCard" style="display:none">
+                <div class="card-title" id="toolOutputTitle">Output</div>
+                <div class="code-box" id="toolOutputBox"></div>
             </div>
 
             <div class="section-label">Logs &amp; History</div>
@@ -137,10 +136,7 @@
                     <button class="btn btn-danger" id="clearHistoryBtn">Clear history</button>
                 </div>
             </div>
-            <div class="card" id="toolOutputCard" style="display:none">
-                <div class="card-title" id="toolOutputTitle">Output</div>
-                <div class="code-box" id="toolOutputBox"></div>
-            </div>
+
             <div class="card" id="historyCard">
                 <div class="card-title">Recent History</div>
                 <div id="historyList"></div>
@@ -177,14 +173,14 @@
                 <div class="setting-row">
                     <div class="setting-info">
                         <div class="setting-title">Skip already optimized</div>
-                        <div class="setting-desc">Skip apps whose current ART status already matches the requested filter.</div>
+                        <div class="setting-desc">Skip apps already matching the requested filter.</div>
                     </div>
                     <label class="switch setting-control"><input type="checkbox" id="setSkipOptimized"><span class="slider"></span></label>
                 </div>
                 <div class="setting-row">
                     <div class="setting-info">
                         <div class="setting-title">Secondary DEX</div>
-                        <div class="setting-desc">Also pass <code>--secondary-dex</code> for dynamically loaded app modules.</div>
+                        <div class="setting-desc">Also pass <code>--secondary-dex</code> for dynamic modules.</div>
                     </div>
                     <label class="switch setting-control"><input type="checkbox" id="setSecondaryDex"><span class="slider"></span></label>
                 </div>
@@ -228,16 +224,20 @@
         </section>
     </div>
 
-    <!-- FLOATING SELECTION BAR -->
+    <!-- FLOATING SELECTION BAR (2-row layout) -->
     <div class="selection-bar" id="selectionBar">
-        <span class="sel-count" id="selCount">0 selected</span>
-        <select id="batchModeSelect" class="filter-select" aria-label="Compiler filter">
-            <option value="speed-profile">speed-profile</option>
-            <option value="speed">speed</option>
-            <option value="verify">verify</option>
-        </select>
-        <button class="btn btn-danger btn-sm" id="batchResetBtn">Reset</button>
-        <button class="btn btn-primary btn-sm" id="batchRunBtn">Optimize</button>
+        <div class="sel-top">
+            <span class="sel-count" id="selCount">0 selected</span>
+            <select id="batchModeSelect" class="filter-select" aria-label="Compiler filter">
+                <option value="speed-profile">speed-profile</option>
+                <option value="speed">speed</option>
+                <option value="verify">verify</option>
+            </select>
+        </div>
+        <div class="sel-actions">
+            <button class="btn btn-danger btn-sm" id="batchResetBtn">Reset</button>
+            <button class="btn btn-primary btn-sm" id="batchRunBtn">Optimize</button>
+        </div>
     </div>
 
     <!-- BOTTOM NAVIGATION -->
@@ -276,6 +276,16 @@
         <div class="sheet-handle"></div>
         <div class="sheet-body" id="detailSheetBody"></div>
     </aside>
+
+    <!-- IN-PAGE CONFIRM MODAL -->
+    <div class="confirm-modal" id="confirmModal" role="alertdialog" aria-modal="true">
+        <h3 class="confirm-title" id="confirmTitle">Confirm</h3>
+        <p class="confirm-msg" id="confirmMsg"></p>
+        <div class="action-row" style="margin:0">
+            <button class="btn btn-secondary" id="confirmCancelBtn">Cancel</button>
+            <button class="btn btn-danger" id="confirmOkBtn">Confirm</button>
+        </div>
+    </div>
 
     <div class="toast" id="toast"></div>
 

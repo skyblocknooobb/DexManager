@@ -479,6 +479,29 @@
     // Bounded Parallel Queue Engine (1–4 concurrent workers, per-pkg lock)
     // -----------------------------------------------------------------------
 
+    let jobSeq = 0;
+    async function runBackendAsync(args) {
+        jobSeq += 1;
+        const jobId = 'j' + Date.now() + '_' + jobSeq + '_' + Math.random().toString(36).slice(2, 6);
+        const start = await B.runBackendJson(['job-start', jobId, ...args]);
+        if (!start || start.started === false) {
+            throw new Error((start && start.error) || 'Failed to start background job');
+        }
+        for (;;) {
+            await new Promise((r) => setTimeout(r, 800));
+            let st;
+            try {
+                st = await B.runBackendJson(['job-status', jobId]);
+            } catch (err) {
+                throw new Error('Job status check failed: ' + (err.message || err));
+            }
+            if (st && st.done === false) {
+                continue;
+            }
+            return st;
+        }
+    }
+
     function enqueueBatch(packages, op, mode) {
         const unique = Array.from(new Set(packages.filter(B.isValidPackage)));
         if (!unique.length) return;
@@ -546,13 +569,13 @@
         let res;
         try {
             if (job.op === 'reset') {
-                res = await B.runBackendJson(['reset', job.pkg]);
+                res = await runBackendAsync(['reset', job.pkg]);
             } else {
                 const args = ['compile', job.pkg, job.mode];
                 if (!state.settings.skipOptimized) args.push('--force');
                 if (state.settings.secondaryDex) args.push('--secondary');
                 if (state.settings.compileLayouts && state.env.compileLayouts) args.push('--layouts');
-                res = await B.runBackendJson(args);
+                res = await runBackendAsync(args);
             }
         } catch (err) {
             res = {
@@ -829,21 +852,69 @@
         `).join('');
     }
 
+    function askConfirm(title, message, okLabel) {
+        return new Promise((resolve) => {
+            const modal = $('#confirmModal');
+            const backdrop = $('#sheetBackdrop');
+            $('#confirmTitle').textContent = title;
+            $('#confirmMsg').textContent = message;
+            const okBtn = $('#confirmOkBtn');
+            const cancelBtn = $('#confirmCancelBtn');
+            okBtn.textContent = okLabel || 'Confirm';
+            modal.classList.add('open');
+            backdrop.classList.add('open');
+
+            const cleanup = (val) => {
+                modal.classList.remove('open');
+                if (!$('#detailSheet').classList.contains('open')) backdrop.classList.remove('open');
+                okBtn.onclick = null;
+                cancelBtn.onclick = null;
+                resolve(val);
+            };
+            okBtn.onclick = () => cleanup(true);
+            cancelBtn.onclick = () => cleanup(false);
+        });
+    }
+
+    function copyTextFallback(text) {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            return ok;
+        } catch (_) {
+            return false;
+        }
+    }
+
     async function runTool(title, args, btn) {
+        const origHtml = btn.innerHTML;
         btn.disabled = true;
-        $('#toolOutputCard').style.display = 'block';
+        btn.innerHTML = '<span class="btn-spinner"></span>';
+        const card = $('#toolOutputCard');
+        card.style.display = 'block';
         $('#toolOutputTitle').textContent = title + ' (running…)';
         $('#toolOutputBox').textContent = 'Executing…';
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        showToast('Running ' + title + '…');
         try {
-            const res = await B.runBackendJson(args);
+            const res = await runBackendAsync(args);
             $('#toolOutputTitle').textContent = title + ' — ' + (res.outcome || 'done');
             $('#toolOutputBox').textContent = (res.output || JSON.stringify(res, null, 2)).trim();
             showToast(title + ' finished.');
         } catch (err) {
             $('#toolOutputTitle').textContent = title + ' — failed';
             $('#toolOutputBox').textContent = String(err.message || err);
+            showToast(title + ' failed.');
         } finally {
             btn.disabled = false;
+            btn.innerHTML = origHtml;
         }
     }
 
@@ -978,15 +1049,24 @@
         $('#batchRunBtn').addEventListener('click', () => {
             const mode = $('#batchModeSelect').value;
             const pkgs = Array.from(state.selected);
+            if (!pkgs.length) { showToast('No apps selected.'); return; }
             state.selected.clear();
+            updateSelectionBar();
+            showToast(`Starting ${mode} for ${pkgs.length} app${pkgs.length === 1 ? '' : 's'}…`);
             enqueueBatch(pkgs, 'compile', mode);
         });
 
-        $('#batchResetBtn').addEventListener('click', () => {
+        $('#batchResetBtn').addEventListener('click', async () => {
             const pkgs = Array.from(state.selected);
             if (!pkgs.length) return;
-            if (!confirm(`Reset compilation to Android default for ${pkgs.length} app${pkgs.length === 1 ? '' : 's'}?`)) return;
+            const ok = await askConfirm(
+                'Reset compilation',
+                `Reset compilation to Android default for ${pkgs.length} app${pkgs.length === 1 ? '' : 's'}?`,
+                'Reset'
+            );
+            if (!ok) return;
             state.selected.clear();
+            updateSelectionBar();
             enqueueBatch(pkgs, 'reset', 'reset');
         });
 
@@ -997,7 +1077,10 @@
             showToast('Waiting for active workers to finish…');
         });
 
-        $('#sheetBackdrop').addEventListener('click', closeDetailSheet);
+        $('#sheetBackdrop').addEventListener('click', () => {
+            closeDetailSheet();
+            $('#confirmModal').classList.remove('open');
+        });
 
         // Tools
         $('#toolCleanupBtn').addEventListener('click', (e) => runTool('ART Cleanup', ['cleanup'], e.currentTarget));
@@ -1011,17 +1094,27 @@
         $('#exportLogsBtn').addEventListener('click', async () => {
             const text = state.history.map((h) => JSON.stringify(h)).join('\n');
             if (!text) { showToast('No logs to copy.'); return; }
+            let copied = false;
             try {
-                await navigator.clipboard.writeText(text);
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(text);
+                    copied = true;
+                }
+            } catch (_) {}
+            if (!copied) copied = copyTextFallback(text);
+            if (copied) {
                 showToast('Copied logs to clipboard.');
-            } catch (_) {
-                $('#toolOutputCard').style.display = 'block';
+            } else {
+                const card = $('#toolOutputCard');
+                card.style.display = 'block';
                 $('#toolOutputTitle').textContent = 'Exported Logs (select & copy)';
                 $('#toolOutputBox').textContent = text;
+                card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             }
         });
         $('#clearHistoryBtn').addEventListener('click', async () => {
-            if (!confirm('Clear all recorded optimization history?')) return;
+            const ok = await askConfirm('Clear history', 'Delete all recorded optimization history?', 'Clear');
+            if (!ok) return;
             try { await B.runBackend(['history-clear']); } catch (_) {}
             state.history = [];
             rebuildLastOptMap();
@@ -1053,6 +1146,10 @@
         await loadEnv();
         await Promise.all([loadHistory(), loadApps()]);
     }
+
+    window.addEventListener('error', (ev) => {
+        showToast('UI error: ' + (ev.message || 'unknown'));
+    });
 
     init();
 })();

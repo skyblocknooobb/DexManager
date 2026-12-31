@@ -28,8 +28,9 @@ LOG_DIR="$STATE_DIR/logs"
 CONFIG_FILE="$STATE_DIR/config.json"
 HISTORY_FILE="$STATE_DIR/history.jsonl"
 META_FILE="$STATE_DIR/state.json"
+JOBS_DIR="$STATE_DIR/jobs"
 
-mkdir -p "$LOCK_DIR" "$LOG_DIR" 2>/dev/null || true
+mkdir -p "$LOCK_DIR" "$LOG_DIR" "$JOBS_DIR" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # Helpers & Validation
@@ -517,6 +518,64 @@ case "$cmd" in
         esac
         if [ -f "$HISTORY_FILE" ]; then
             tail -n "$limit" "$HISTORY_FILE"
+        fi
+        ;;
+
+    job-start)
+        job_id="${2:-}"
+        case "$job_id" in
+            ''|*[!a-zA-Z0-9._-]*) die "Invalid job id" 2 ;;
+        esac
+        shift 2
+        [ $# -ge 1 ] || die "Missing subcommand for job-start" 2
+        res_file="$JOBS_DIR/$job_id.json"
+        pid_file="$JOBS_DIR/$job_id.pid"
+        tmp_file="$JOBS_DIR/$job_id.tmp"
+        rm -f "$res_file" "$pid_file" "$tmp_file" 2>/dev/null || true
+
+        # Run detached so KernelSU's WebUI exec() returns in milliseconds without freezing the UI
+        (
+            sh "$MODDIR/dexmanager.sh" "$@" > "$tmp_file" 2>"$JOBS_DIR/$job_id.err"
+            rc=$?
+            if [ -s "$tmp_file" ]; then
+                mv -f "$tmp_file" "$res_file"
+            else
+                err_msg="$(cat "$JOBS_DIR/$job_id.err" 2>/dev/null || echo "Job exited with code $rc")"
+                printf '{"outcome":"failed","exitCode":%s,"error":"%s","output":"%s"}\n'                     "$rc" "$(json_escape "$err_msg")" "$(json_escape "$err_msg")" > "$res_file"
+                rm -f "$tmp_file"
+            fi
+            rm -f "$pid_file" "$JOBS_DIR/$job_id.err" 2>/dev/null || true
+        ) </dev/null >/dev/null 2>&1 &
+        bg_pid=$!
+        printf '%s\n' "$bg_pid" > "$pid_file" 2>/dev/null || true
+        printf '{"started":true,"jobId":"%s","pid":%s}\n' "$(json_escape "$job_id")" "$bg_pid"
+        ;;
+
+    job-status)
+        job_id="${2:-}"
+        case "$job_id" in
+            ''|*[!a-zA-Z0-9._-]*) die "Invalid job id" 2 ;;
+        esac
+        res_file="$JOBS_DIR/$job_id.json"
+        pid_file="$JOBS_DIR/$job_id.pid"
+        if [ -f "$res_file" ]; then
+            cat "$res_file"
+            rm -f "$res_file" "$pid_file" 2>/dev/null || true
+            exit 0
+        fi
+        alive="false"
+        if [ -f "$pid_file" ]; then
+            bg_pid="$(cat "$pid_file" 2>/dev/null || true)"
+            case "$bg_pid" in
+                ''|*[!0-9]*) ;;
+                *) kill -0 "$bg_pid" 2>/dev/null && alive="true" ;;
+            esac
+        fi
+        if [ "$alive" = "true" ]; then
+            printf '{"done":false,"alive":true}\n'
+        else
+            printf '{"done":true,"outcome":"failed","error":"Background job exited unexpectedly without writing a result."}\n'
+            rm -f "$pid_file" 2>/dev/null || true
         fi
         ;;
 

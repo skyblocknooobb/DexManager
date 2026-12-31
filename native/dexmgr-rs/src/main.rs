@@ -510,6 +510,106 @@ fn main() {
                 }
             }
         }
+        "job-start" => {
+            let job_id = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            if job_id.is_empty()
+                || !job_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                die("Invalid job id", 2);
+            }
+            if args.len() < 3 {
+                die("Missing subcommand for job-start", 2);
+            }
+            let jobs_dir = Path::new(STATE_DIR).join("jobs");
+            let _ = fs::create_dir_all(&jobs_dir);
+            let res_file = jobs_dir.join(format!("{job_id}.json"));
+            let pid_file = jobs_dir.join(format!("{job_id}.pid"));
+            let _ = fs::remove_file(&res_file);
+            let _ = fs::remove_file(&pid_file);
+
+            let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("dexmgr"));
+            let sub_args = &args[2..];
+            let mut sh_cmd = format!(
+                "'{}'",
+                exe.to_string_lossy().replace(''', "'\''")
+            );
+            for a in sub_args {
+                sh_cmd.push_str(&format!(" '{}'", a.replace(''', "'\''")));
+            }
+            let tmp_file = jobs_dir.join(format!("{job_id}.tmp"));
+            let err_file = jobs_dir.join(format!("{job_id}.err"));
+            let wrapper = format!(
+                "{sh_cmd} > '{}' 2>'{}'; rc=$?; if [ -s '{}' ]; then mv -f '{}' '{}'; else msg=$(cat '{}' 2>/dev/null); printf '{{"outcome":"failed","exitCode":%s,"output":"%s"}}\n' "$rc" "$(printf '%s' "$msg" | tr '\r\n' '  ' | sed 's/"/\\"/g')" > '{}'; rm -f '{}'; fi; rm -f '{}' '{}'",
+                tmp_file.display(),
+                err_file.display(),
+                tmp_file.display(),
+                tmp_file.display(),
+                res_file.display(),
+                err_file.display(),
+                res_file.display(),
+                tmp_file.display(),
+                pid_file.display(),
+                err_file.display()
+            );
+            match Command::new("sh")
+                .arg("-c")
+                .arg(wrapper)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(child) => {
+                    let pid = child.id();
+                    let _ = fs::write(&pid_file, pid.to_string());
+                    println!(
+                        r#"{{"started":true,"jobId":"{}","pid":{pid}}}"#,
+                        json_escape(job_id)
+                    );
+                }
+                Err(e) => {
+                    println!(
+                        r#"{{"started":false,"outcome":"failed","error":"{}"}}"#,
+                        json_escape(&e.to_string())
+                    );
+                }
+            }
+        }
+        "job-status" => {
+            let job_id = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            if job_id.is_empty()
+                || !job_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                die("Invalid job id", 2);
+            }
+            let jobs_dir = Path::new(STATE_DIR).join("jobs");
+            let res_file = jobs_dir.join(format!("{job_id}.json"));
+            let pid_file = jobs_dir.join(format!("{job_id}.pid"));
+            if let Ok(content) = fs::read_to_string(&res_file) {
+                print!("{content}");
+                let _ = fs::remove_file(&res_file);
+                let _ = fs::remove_file(&pid_file);
+                return;
+            }
+            let mut alive = false;
+            if let Ok(pid_str) = fs::read_to_string(&pid_file) {
+                if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                    alive = Path::new(&format!("/proc/{pid}")).exists();
+                }
+            }
+            if alive {
+                println!(r#"{{"done":false,"alive":true}}"#);
+            } else {
+                let _ = fs::remove_file(&pid_file);
+                println!(
+                    r#"{{"done":true,"outcome":"failed","error":"Background job exited without writing a result."}}"#
+                );
+            }
+        }
         "history-clear" => {
             let _ = fs::write(Path::new(STATE_DIR).join("history.jsonl"), "");
             println!(r#"{{"ok":true}}"#);

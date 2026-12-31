@@ -1,6 +1,6 @@
 id=dexmanager
 name=DexManager
-version=0.2.0
-versionCode=2
+version=0.2.2
+versionCode=4
 author=DexManager contributors
-description=KernelSU ART/dex2oat app optimization manager with real app picker, ART verification, and safe parallel batch compilation
+description=KernelSU ART/dex2oat app optimization manager with non-blocking async queue, real app picker, and ART verification
