@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DexManager</title>
+<style>
+:root{color-scheme:dark light;font:15px system-ui,sans-serif}body{margin:0;padding:18px;max-width:680px;margin-inline:auto}h1{font-size:25px;margin:0 0 6px}p{opacity:.75}input,select,button{font:inherit;padding:11px;border:1px solid #8886;border-radius:10px;background:transparent;color:inherit;box-sizing:border-box}input,select{width:100%;margin:8px 0}button{cursor:pointer}button.primary{background:#376ed8;color:white;border:0}.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.row>*{flex:1}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#8881;padding:12px;border-radius:10px;max-height:240px;overflow:auto}.warn{font-size:13px;opacity:.8}
+</style></head><body>
+<h1>DexManager</h1><p>Manual ART compilation</p>
+<input id="filter" placeholder="Search installed packages" autocomplete="off">
+<select id="pkg"><option value="">Load packages to select an app</option></select>
+<div class="row"><button id="load">Load packages</button></div>
+<select id="mode"><option value="speed-profile">Speed profile (balanced)</option><option value="speed">Speed (more storage)</option><option value="verify">Verify (minimal compilation)</option></select>
+<div class="row"><button class="primary" id="compile">Compile</button><button id="reset">Reset compilation</button></div>
+<p class="warn">Experimental. Commands run as root. No automatic boot actions.</p>
+<pre id="output" aria-live="polite">Ready.</pre>
+<script>
+const root='/data/adb/modules/dexmanager/dexmanager.sh';
+const out=document.querySelector('#output'),pkg=document.querySelector('#pkg'),filter=document.querySelector('#filter');
+let packages=[];
+function bridge(command){return new Promise((resolve,reject)=>{
+ const k=window.ksu;if(!k||typeof k.exec!=='function'){reject(Error('KernelSU-compatible WebUI bridge unavailable.'));return;}
+ const key='dexcb'+Date.now()+Math.random().toString(36).slice(2);
+ window[key]=(code,stdout,stderr)=>{delete window[key];if(code===0)resolve(stdout||'');else reject(Error(stderr||stdout||'Command failed ('+code+')'));};
+ try{k.exec(command,'{}',key);}catch(e){delete window[key];reject(e);}
+});}
+function render(){const q=filter.value.toLowerCase();const selected=pkg.value;pkg.replaceChildren();const matches=packages.filter(p=>p.toLowerCase().includes(q));if(!matches.length){pkg.add(new Option('No matching packages',''));return;}for(const p of matches)pkg.add(new Option(p,p));if(matches.includes(selected))pkg.value=selected;}
+async function run(cmd){out.textContent='Running…';document.querySelectorAll('button').forEach(b=>b.disabled=true);try{out.textContent=(await bridge('sh '+root+' '+cmd))||'Done.';}catch(e){out.textContent=String(e);}finally{document.querySelectorAll('button').forEach(b=>b.disabled=false);}}
+document.querySelector('#load').onclick=async()=>{out.textContent='Loading…';try{packages=(await bridge('sh '+root+' list')).split('\n').map(x=>x.trim()).filter(x=>/^[a-zA-Z0-9._]+$/.test(x));render();out.textContent=packages.length+' packages loaded.';}catch(e){out.textContent=String(e);}};
+filter.oninput=render;
+document.querySelector('#compile').onclick=()=>{if(!pkg.value)return;run('compile '+pkg.value+' '+document.querySelector('#mode').value);};
+document.querySelector('#reset').onclick=()=>{if(!pkg.value)return;if(confirm('Reset compilation for '+pkg.value+'?'))run('reset '+pkg.value);};
+</script></body></html>
