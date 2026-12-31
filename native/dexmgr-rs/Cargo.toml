@@ -1,0 +1,17 @@
+[package]
+name = "dexmgr"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Fast std-only native Rust backend for DexManager KernelSU module"
+
+[[bin]]
+name = "dexmgr"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

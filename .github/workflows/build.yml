@@ -1,0 +1,46 @@
+name: Build DexManager
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-module:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & Android NDK
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Setup cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build dexmgr (arm64-v8a)
+        working-directory: native/dexmgr-rs
+        run: cargo ndk -t arm64-v8a build --release
+
+      - name: Run shell syntax & static checks
+        run: |
+          sh -n customize.sh
+          sh -n dexmanager.sh
+          command -v shellcheck >/dev/null && shellcheck -s sh customize.sh dexmanager.sh || true
+
+      - name: Package KernelSU module ZIP
+        run: |
+          mkdir -p dist/pkg/bin
+          cp module.prop customize.sh dexmanager.sh LICENSE THIRD_PARTY_NOTICES.md dist/pkg/
+          cp -r webroot dist/pkg/
+          cp native/dexmgr-rs/target/aarch64-linux-android/release/dexmgr dist/pkg/bin/dexmgr
+          cd dist/pkg && zip -r ../DexManager-KernelSU-arm64.zip .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DexManager-KernelSU-arm64
+          path: dist/DexManager-KernelSU-arm64.zip

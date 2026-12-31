@@ -1,31 +1,285 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DexManager</title>
-<style>
-:root{color-scheme:dark light;font:15px system-ui,sans-serif}body{margin:0;padding:18px;max-width:680px;margin-inline:auto}h1{font-size:25px;margin:0 0 6px}p{opacity:.75}input,select,button{font:inherit;padding:11px;border:1px solid #8886;border-radius:10px;background:transparent;color:inherit;box-sizing:border-box}input,select{width:100%;margin:8px 0}button{cursor:pointer}button.primary{background:#376ed8;color:white;border:0}.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.row>*{flex:1}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#8881;padding:12px;border-radius:10px;max-height:240px;overflow:auto}.warn{font-size:13px;opacity:.8}
-</style></head><body>
-<h1>DexManager</h1><p>Manual ART compilation</p>
-<input id="filter" placeholder="Search installed packages" autocomplete="off">
-<select id="pkg"><option value="">Load packages to select an app</option></select>
-<div class="row"><button id="load">Load packages</button></div>
-<select id="mode"><option value="speed-profile">Speed profile (balanced)</option><option value="speed">Speed (more storage)</option><option value="verify">Verify (minimal compilation)</option></select>
-<div class="row"><button class="primary" id="compile">Compile</button><button id="reset">Reset compilation</button></div>
-<p class="warn">Experimental. Commands run as root. No automatic boot actions.</p>
-<pre id="output" aria-live="polite">Ready.</pre>
-<script>
-const root='/data/adb/modules/dexmanager/dexmanager.sh';
-const out=document.querySelector('#output'),pkg=document.querySelector('#pkg'),filter=document.querySelector('#filter');
-let packages=[];
-function bridge(command){return new Promise((resolve,reject)=>{
- const k=window.ksu;if(!k||typeof k.exec!=='function'){reject(Error('KernelSU-compatible WebUI bridge unavailable.'));return;}
- const key='dexcb'+Date.now()+Math.random().toString(36).slice(2);
- window[key]=(code,stdout,stderr)=>{delete window[key];if(code===0)resolve(stdout||'');else reject(Error(stderr||stdout||'Command failed ('+code+')'));};
- try{k.exec(command,'{}',key);}catch(e){delete window[key];reject(e);}
-});}
-function render(){const q=filter.value.toLowerCase();const selected=pkg.value;pkg.replaceChildren();const matches=packages.filter(p=>p.toLowerCase().includes(q));if(!matches.length){pkg.add(new Option('No matching packages',''));return;}for(const p of matches)pkg.add(new Option(p,p));if(matches.includes(selected))pkg.value=selected;}
-async function run(cmd){out.textContent='Running…';document.querySelectorAll('button').forEach(b=>b.disabled=true);try{out.textContent=(await bridge('sh '+root+' '+cmd))||'Done.';}catch(e){out.textContent=String(e);}finally{document.querySelectorAll('button').forEach(b=>b.disabled=false);}}
-document.querySelector('#load').onclick=async()=>{out.textContent='Loading…';try{packages=(await bridge('sh '+root+' list')).split('\n').map(x=>x.trim()).filter(x=>/^[a-zA-Z0-9._]+$/.test(x));render();out.textContent=packages.length+' packages loaded.';}catch(e){out.textContent=String(e);}};
-filter.oninput=render;
-document.querySelector('#compile').onclick=()=>{if(!pkg.value)return;run('compile '+pkg.value+' '+document.querySelector('#mode').value);};
-document.querySelector('#reset').onclick=()=>{if(!pkg.value)return;if(confirm('Reset compilation for '+pkg.value+'?'))run('reset '+pkg.value);};
-</script></body></html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <title>DexManager</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="app-shell">
+        <header class="top-header">
+            <div>
+                <h1 class="top-title" id="pageTitle">Apps</h1>
+                <p class="top-subtitle" id="pageSubtitle">Loading environment…</p>
+            </div>
+            <button class="icon-btn" id="refreshBtn" aria-label="Refresh apps" title="Refresh">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
+                </svg>
+            </button>
+        </header>
+
+        <div class="notice-banner" id="bridgeNotice">
+            KernelSU WebUI bridge not detected. Open DexManager inside <strong>KernelSU Manager</strong> to load installed apps and run ART commands.
+        </div>
+
+        <!-- APPS VIEW -->
+        <section class="view active" id="view-apps">
+            <div class="search-wrap">
+                <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                    <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+                </svg>
+                <input id="searchInput" class="search-input" type="search" placeholder="Search app name or package" autocomplete="off">
+                <button id="searchClear" class="search-clear" aria-label="Clear search">&times;</button>
+            </div>
+
+            <div class="segmented" role="tablist" aria-label="App filter">
+                <button class="seg-btn active" data-scope="user">User</button>
+                <button class="seg-btn" data-scope="system">System</button>
+                <button class="seg-btn" data-scope="all">All</button>
+                <button class="seg-btn" data-scope="outdated">Outdated</button>
+            </div>
+
+            <div class="toolbar-row">
+                <div class="toolbar-left">
+                    <button class="chip-btn" id="selectAllBtn">Select all</button>
+                    <button class="chip-btn" id="clearSelBtn" style="display:none">Clear</button>
+                    <span id="countLabel" style="font-size:12.5px;color:var(--text-tertiary)"></span>
+                </div>
+                <div class="toolbar-right">
+                    <select id="sortSelect" class="sort-select" aria-label="Sort apps">
+                        <option value="name">Sort: Name</option>
+                        <option value="status">Sort: ART Status</option>
+                        <option value="updated">Sort: Last Updated</option>
+                        <option value="optimized">Sort: Last Optimized</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="card app-list-card" id="appList"></div>
+        </section>
+
+        <!-- QUEUE VIEW -->
+        <section class="view" id="view-queue">
+            <div class="card progress-hero">
+                <div class="progress-top">
+                    <div>
+                        <div style="font-size:12px;color:var(--text-tertiary);font-weight:600;text-transform:uppercase;letter-spacing:0.04em" id="queueStateLabel">Idle</div>
+                        <div class="progress-pct" id="queuePct">0%</div>
+                    </div>
+                    <div style="text-align:right;font-size:12.5px;color:var(--text-secondary)">
+                        <div id="queueElapsed">Elapsed 0s</div>
+                        <div id="queueEta">ETA —</div>
+                    </div>
+                </div>
+                <div class="progress-track">
+                    <div class="progress-fill" id="queueBar"></div>
+                </div>
+                <div class="stats-grid">
+                    <div class="stat-tile"><div class="stat-num green" id="statApplied">0</div><div class="stat-label">Applied</div></div>
+                    <div class="stat-tile"><div class="stat-num amber" id="statFallback">0</div><div class="stat-label">Fallback</div></div>
+                    <div class="stat-tile"><div class="stat-num" id="statSkipped">0</div><div class="stat-label">Skipped</div></div>
+                    <div class="stat-tile"><div class="stat-num red" id="statFailed">0</div><div class="stat-label">Failed</div></div>
+                </div>
+                <div id="queueControls" style="display:flex;gap:8px">
+                    <button class="btn btn-danger btn-block" id="cancelQueueBtn" disabled>Stop after active workers</button>
+                </div>
+            </div>
+
+            <div class="section-label">Active Workers</div>
+            <div class="card" id="activeWorkersCard">
+                <div class="empty-state" style="padding:16px">No active optimization jobs.</div>
+            </div>
+
+            <div class="section-label">Results &amp; Logs</div>
+            <div class="card" id="queueResultsCard">
+                <div class="empty-state" style="padding:16px">Select apps on the Apps tab to start a batch run.</div>
+            </div>
+        </section>
+
+        <!-- TOOLS VIEW -->
+        <section class="view" id="view-tools">
+            <div class="section-label">ART Maintenance</div>
+            <div class="card">
+                <div class="tool-card">
+                    <div>
+                        <div class="setting-title">ART Artifact Cleanup</div>
+                        <div class="setting-desc">Runs <code>pm art cleanup</code> to remove obsolete dexopt files (Android 14+).</div>
+                    </div>
+                    <button class="btn btn-secondary btn-sm" id="toolCleanupBtn">Run</button>
+                </div>
+            </div>
+            <div class="card">
+                <div class="tool-card">
+                    <div>
+                        <div class="setting-title">System Background Dexopt</div>
+                        <div class="setting-desc">Triggers Android's built-in <code>bg-dexopt</code> job on demand.</div>
+                    </div>
+                    <button class="btn btn-secondary btn-sm" id="toolBgDexoptBtn">Run</button>
+                </div>
+            </div>
+            <div class="card">
+                <div class="tool-card">
+                    <div>
+                        <div class="setting-title">Outdated Apps Filter</div>
+                        <div class="setting-desc" id="outdatedToolDesc">Finds apps updated since their last recorded optimization.</div>
+                    </div>
+                    <button class="btn btn-primary btn-sm" id="toolShowOutdatedBtn">View</button>
+                </div>
+            </div>
+
+            <div class="section-label">Logs &amp; History</div>
+            <div class="card">
+                <div class="action-row" style="margin:0">
+                    <button class="btn btn-secondary" id="exportLogsBtn">Copy logs</button>
+                    <button class="btn btn-danger" id="clearHistoryBtn">Clear history</button>
+                </div>
+            </div>
+            <div class="card" id="toolOutputCard" style="display:none">
+                <div class="card-title" id="toolOutputTitle">Output</div>
+                <div class="code-box" id="toolOutputBox"></div>
+            </div>
+            <div class="card" id="historyCard">
+                <div class="card-title">Recent History</div>
+                <div id="historyList"></div>
+            </div>
+        </section>
+
+        <!-- SETTINGS VIEW -->
+        <section class="view" id="view-settings">
+            <div class="section-label">Compilation</div>
+            <div class="card list-group">
+                <div class="setting-row">
+                    <div class="setting-info">
+                        <div class="setting-title">Default compiler filter</div>
+                        <div class="setting-desc">Pre-selected filter for batch runs.</div>
+                    </div>
+                    <select class="filter-select setting-control" id="setDefaultFilter">
+                        <option value="speed-profile">speed-profile</option>
+                        <option value="speed">speed</option>
+                        <option value="verify">verify</option>
+                    </select>
+                </div>
+                <div class="setting-row">
+                    <div class="setting-info">
+                        <div class="setting-title">Parallel workers</div>
+                        <div class="setting-desc">Max simultaneous dex2oat jobs (1–4). Higher values use more RAM, CPU, and heat.</div>
+                    </div>
+                    <select class="filter-select setting-control" id="setConcurrency">
+                        <option value="1">1 (Safe)</option>
+                        <option value="2">2 (Balanced)</option>
+                        <option value="3">3 (Fast)</option>
+                        <option value="4">4 (Max)</option>
+                    </select>
+                </div>
+                <div class="setting-row">
+                    <div class="setting-info">
+                        <div class="setting-title">Skip already optimized</div>
+                        <div class="setting-desc">Skip apps whose current ART status already matches the requested filter.</div>
+                    </div>
+                    <label class="switch setting-control"><input type="checkbox" id="setSkipOptimized"><span class="slider"></span></label>
+                </div>
+                <div class="setting-row">
+                    <div class="setting-info">
+                        <div class="setting-title">Secondary DEX</div>
+                        <div class="setting-desc">Also pass <code>--secondary-dex</code> for dynamically loaded app modules.</div>
+                    </div>
+                    <label class="switch setting-control"><input type="checkbox" id="setSecondaryDex"><span class="slider"></span></label>
+                </div>
+                <div class="setting-row" id="layoutsSettingRow">
+                    <div class="setting-info">
+                        <div class="setting-title">Compile layouts</div>
+                        <div class="setting-desc">Android 10–13 only (<code>--compile-layouts</code>).</div>
+                    </div>
+                    <label class="switch setting-control"><input type="checkbox" id="setCompileLayouts"><span class="slider"></span></label>
+                </div>
+            </div>
+
+            <div class="section-label">Appearance &amp; Logs</div>
+            <div class="card list-group">
+                <div class="setting-row">
+                    <div class="setting-info">
+                        <div class="setting-title">Theme</div>
+                        <div class="setting-desc">Match system or force light/dark.</div>
+                    </div>
+                    <select class="filter-select setting-control" id="setTheme">
+                        <option value="auto">System</option>
+                        <option value="light">Light</option>
+                        <option value="dark">Dark</option>
+                    </select>
+                </div>
+                <div class="setting-row">
+                    <div class="setting-info">
+                        <div class="setting-title">Verbose logging</div>
+                        <div class="setting-desc">Include full command output lines in logs.</div>
+                    </div>
+                    <label class="switch setting-control"><input type="checkbox" id="setVerbose"><span class="slider"></span></label>
+                </div>
+            </div>
+
+            <div class="section-label">Environment</div>
+            <div class="card list-group" id="envCard"></div>
+
+            <div class="card">
+                <button class="btn btn-danger btn-block" id="resetSettingsBtn">Reset settings to defaults</button>
+            </div>
+        </section>
+    </div>
+
+    <!-- FLOATING SELECTION BAR -->
+    <div class="selection-bar" id="selectionBar">
+        <span class="sel-count" id="selCount">0 selected</span>
+        <select id="batchModeSelect" class="filter-select" aria-label="Compiler filter">
+            <option value="speed-profile">speed-profile</option>
+            <option value="speed">speed</option>
+            <option value="verify">verify</option>
+        </select>
+        <button class="btn btn-danger btn-sm" id="batchResetBtn">Reset</button>
+        <button class="btn btn-primary btn-sm" id="batchRunBtn">Optimize</button>
+    </div>
+
+    <!-- BOTTOM NAVIGATION -->
+    <nav class="bottom-nav" aria-label="Primary">
+        <button class="nav-item active" data-tab="apps">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/>
+                <rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>
+            </svg>
+            <span>Apps</span>
+        </button>
+        <button class="nav-item" data-tab="queue">
+            <span class="nav-dot" id="queueNavDot"></span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/>
+            </svg>
+            <span>Queue</span>
+        </button>
+        <button class="nav-item" data-tab="tools">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/>
+            </svg>
+            <span>Tools</span>
+        </button>
+        <button class="nav-item" data-tab="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+            </svg>
+            <span>Settings</span>
+        </button>
+    </nav>
+
+    <!-- APP DETAILS SHEET -->
+    <div class="sheet-backdrop" id="sheetBackdrop"></div>
+    <aside class="sheet" id="detailSheet" aria-modal="true" role="dialog">
+        <div class="sheet-handle"></div>
+        <div class="sheet-body" id="detailSheetBody"></div>
+    </aside>
+
+    <div class="toast" id="toast"></div>
+
+    <script src="ksu-bridge.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
