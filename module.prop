@@ -1,0 +1,6 @@
+id=dexmanager
+name=DexManager
+version=0.1.0-alpha
+versionCode=1
+author=DexManager contributors
+description=Manual per-app ART compilation manager (experimental)
